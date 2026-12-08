@@ -191,6 +191,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ),
             ),
           ),
+          // Transferts en cours/termines visibles SUR l'ecran d'envoi :
+          // sinon l'emetteur mobile ne voit aucune progression (le radar
+          // masque la liste principale).
+          const SizedBox(height: 12),
+          _TransferList(),
           const SizedBox(height: 12),
           Text('Appareils en attente de reception',
               style: theme.textTheme.titleMedium),
