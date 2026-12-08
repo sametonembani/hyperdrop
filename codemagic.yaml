@@ -1,0 +1,31 @@
+# Hyperdrop — build iOS non signé sur Codemagic (macOS).
+# Aucun compte Apple Developer requis : l'ipa n'est PAS signee, elle est
+# resignee directement sur l'iPhone via ESign (certificat gratuit 7 jours).
+#
+# Usage : codemagic.io -> Add application -> connecter ce repo ->
+#         workflow "ios-unsigned" -> Start build.
+#         L'artifact hyperdrop-unsigned.ipa est telechargeable depuis
+#         la page du build (onglet ARTIFACTS).
+workflows:
+  ios-unsigned:
+    name: Hyperdrop iOS (ipa non signe)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      flutter: stable
+    scripts:
+      - name: Verification
+        script: flutter --version && flutter pub get
+      - name: Build iOS (sans signature)
+        script: |
+          set -e
+          flutter build ios --release --no-codesign
+      - name: Empaquetage ipa non signe
+        script: |
+          set -e
+          cd build/ios/iphoneos
+          mkdir -p Payload
+          cp -R Runner.app Payload/
+          zip -qr hyperdrop-unsigned.ipa Payload
+    artifacts:
+      - build/ios/iphoneos/hyperdrop-unsigned.ipa
