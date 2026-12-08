@@ -4,6 +4,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/discovery/discovery_service.dart';
@@ -276,10 +277,51 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Future<void> _pickAndSend() async {
+    // Mobile : menu de source (Fichiers / Galerie). Desktop : selecteur
+    // de fichiers direct (pas de galerie pertinente).
+    if (Platform.isAndroid || Platform.isIOS) {
+      final source = await showModalBottomSheet<_SendSource>(
+        context: context,
+        builder: (context) => const _SourceSheet(),
+      );
+      if (source == null || !mounted) return;
+      switch (source) {
+        case _SendSource.files:
+          await _pickFiles();
+        case _SendSource.gallery:
+          await _pickGalleryImages();
+        case _SendSource.videos:
+          await _pickGalleryVideos();
+      }
+      return;
+    }
+    await _pickFiles();
+  }
+
+  /// Selecteur de documents natif (Fichiers sur iOS).
+  Future<void> _pickFiles() async {
     const typeGroup = XTypeGroup(label: 'fichiers');
     final files = await openFiles(acceptedTypeGroups: [typeGroup]);
     if (files.isEmpty) return;
     _pickReceiverAndSend(files.map((f) => f.path).toList());
+  }
+
+  /// Galerie : plusieurs photos a la fois (pellicule native iOS/Android).
+  Future<void> _pickGalleryImages() async {
+    final picker = ImagePicker();
+    final images = await picker.pickMultiImage();
+    if (images.isEmpty) return;
+    // Les XFile de la galerie pointent vers un chemin lisible (copie temp
+    // sur iOS, original sur Android) : envoyables tels quels.
+    _pickReceiverAndSend(images.map((f) => f.path).toList());
+  }
+
+  /// Galerie : video (une par choix — le picker natif video est unitaire).
+  Future<void> _pickGalleryVideos() async {
+    final picker = ImagePicker();
+    final video = await picker.pickVideo(source: ImageSource.gallery);
+    if (video == null) return;
+    _pickReceiverAndSend([video.path]);
   }
 
   /// Fichiers choisis : passe a la selection du recepteur (radar filtre).
@@ -609,4 +651,43 @@ class _TransferTile extends StatelessWidget {
   }
 
   String _fmtMB(int b) => (b / (1024 * 1024)).toStringAsFixed(1);
+}
+
+/// Source d'envoi sur mobile : documents ou galerie.
+enum _SendSource { files, gallery, videos }
+
+/// Menu de choix de la source d'envoi (mobile) : l'utilisateur veut envoyer
+/// soit des documents (app Fichiers), soit des photos/videos (pellicule).
+class _SourceSheet extends StatelessWidget {
+  const _SourceSheet();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    Widget tile(IconData icon, String title, String subtitle, _SendSource s) {
+      return ListTile(
+        leading: Icon(icon, size: 32, color: theme.colorScheme.primary),
+        title: Text(title),
+        subtitle: Text(subtitle, style: theme.textTheme.bodySmall),
+        onTap: () => Navigator.of(context).pop(s),
+      );
+    }
+
+    return SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 8),
+          tile(Icons.folder_outlined, 'Fichiers',
+              'Documents et tout autre fichier (app Fichiers)',
+              _SendSource.files),
+          tile(Icons.photo_outlined, 'Photos',
+              'Plusieurs photos de la pellicule', _SendSource.gallery),
+          tile(Icons.videocam_outlined, 'Videos',
+              'Une video de la pellicule', _SendSource.videos),
+          const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
 }
