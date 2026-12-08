@@ -1,0 +1,63 @@
+# Hyperdrop — build iOS non signé (Option C : sideload via Sideloadly/AltStore)
+#
+# Produit un .ipa non signé téléchargeable en artifact. Installation :
+#   1. Sideloadly (Windows) ou AltStore : branche l'iPhone en USB,
+#      sélectionne l'ipa, signe avec ton Apple ID gratuit (valide 7 jours).
+#   2. Pour une installation pérenne : ajouter un compte Apple Developer
+#       (99 $/an) et basculer sur un build signé + TestFlight.
+#
+# Déclencheur : push sur main, ou manuel (workflow_dispatch).
+name: iOS (ipa non signe)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      - 'ios/**'
+      - 'pubspec.yaml'
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.2
+          cache: true
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ios/Pods
+          key: ${{ runner.os }}-pods-${{ hashFiles('ios/Podfile.lock') }}
+          restore-keys: ${{ runner.os }}-pods-
+
+      - name: Restaurer les dossiers iOS générés
+        run: |
+          flutter --version
+          flutter pub get
+
+      - name: Build iOS (sans signature)
+        run: flutter build ios --release --no-codesign
+
+      - name: Scanner aussi les autres plateformes (sanity check)
+        run: flutter analyze
+
+      - name: Empaqueter Runner.app en ipa non signe
+        run: |
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr hyperdrop-unsigned.ipa Payload
+
+      - name: Uploader l'artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperdrop-unsigned-ipa
+          path: hyperdrop-unsigned.ipa
+          retention-days: 30
