@@ -16,6 +16,7 @@ on:
       - 'lib/**'
       - 'ios/**'
       - 'pubspec.yaml'
+  # NOTE: deploiement initial (run 1) annule par GitHub — relance par commit.
   workflow_dispatch:
 
 jobs:
