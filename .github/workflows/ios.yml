@@ -12,14 +12,18 @@ name: iOS (ipa non signe)
 on:
   push:
     branches: [main]
-    paths:
-      - 'lib/**'
-      - 'ios/**'
-      - 'pubspec.yaml'
   # NOTE: deploiement initial (run 1) annule par GitHub — relance par commit.
   workflow_dispatch:
 
 jobs:
+  # Diagnostic : complete sous Linux (gratuit, runner standard). Si CE job
+  # est lui-meme annule, la restriction est au niveau du compte, pas du
+  # runner macOS.
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Runner reachable, compte autorise a executer des jobs"
+
   build-ios:
     runs-on: macos-14
     steps:
