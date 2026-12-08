@@ -1,6 +1,7 @@
 # Hyperdrop - podspec iOS generee hors Mac (build complet via CocoaPods
 # sur machine macOS / CI : flutter build ipa lance pod install).
 platform :ios, '13.0'
+# Plancher iOS 13 : requis par les plugins (share_plus >= 10, mobile_scanner 5).
 
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
 
