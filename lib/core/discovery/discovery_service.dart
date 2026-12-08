@@ -37,6 +37,15 @@ class DiscoveryService {
   final Map<String, Peer> _peers = {};
   bool _started = false;
 
+  /// Derniere reponse unicast envoyee a chaque pair (anti-boucle : un beacon
+  /// recu genere AU PLUS UNE reponse par [K.beaconInterval]).
+  final Map<String, DateTime> _lastReply = {};
+
+  /// Compteur de beacons : le balayage unicast (254 datagrammes) tourne
+  /// 1 fois sur [sweepEvery] seulement, pour ne pas saturer le Wi-Fi.
+  int _beaconCount = 0;
+  static const int _sweepEvery = 3;
+
   /// Liste immuable des pairs vivants.
   List<Peer> get peers => List.unmodifiable(_peers.values);
 
@@ -108,6 +117,43 @@ class DiscoveryService {
         // Certains reseaux interdisent le broadcast : le multicast prend le relai.
       }
     }
+
+    // ---- Fallback unicast (isolation client Wi-Fi) ----
+    // Beaucoup de box bloquent le broadcast/multicast ENTRE clients (isolation
+    // AP) : les annonces n'arrivent jamais. L'unicast, lui, passe partout.
+    // L'emetteur balaye donc son /24 en datagrammes unicast ; chaque
+    // recepteur qui recoit une annonce (peu importe le canal) repond en
+    // unicast direct (voir _handleDatagram), ce qui rend la decouverte
+    // symetrique meme sans broadcast.
+    _beaconCount++;
+    if (!receiveMode && _beaconCount % _sweepEvery == 0) {
+      unawaited(_sweepSubnet(socket, payload));
+    }
+  }
+
+  /// Balayage unicast du /24 de chaque interface reseau locale.
+  Future<void> _sweepSubnet(RawDatagramSocket socket, List<int> payload) async {
+    try {
+      for (final iface in await NetworkInterface.list()) {
+        for (final addr in iface.addresses) {
+          if (addr.type != InternetAddressType.IPv4 || addr.isLoopback) continue;
+          final octets = addr.address.split('.');
+          if (octets.length != 4) continue;
+          final prefix = '${octets[0]}.${octets[1]}.${octets[2]}.';
+          for (var i = 1; i <= 254; i++) {
+            // Notre propre adresse : inutile (reseau interne de la machine).
+            if (i == int.parse(octets[3])) continue;
+            try {
+              socket.send(payload, InternetAddress('$prefix$i'), K.discoveryPort);
+            } catch (_) {
+              continue;
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Interfaces indisponibles : le broadcast/multicast reste la base.
+    }
   }
 
   void _handleDatagram(Datagram dg) {
@@ -133,6 +179,34 @@ class DiscoveryService {
         onPeersChanged?.call(peers);
       } else {
         // Mise a jour silencieuse du lastSeen (pas de re-rendu inutile).
+      }
+
+      // ---- Reponse unicast ----
+      // L'annonce arrive peut-etre par un canal qui ne nous atteint pas dans
+      // l'autre sens (isolation AP : broadcast bloque). On repond donc en
+      // unicast DIRECT a l'emetteur : sa table nous ajoute meme si notre
+      // broadcast ne passe pas. Anti-boucle : 1 reponse max par pair et par
+      // intervalle (sinon deux pairs se repondent a l'infini).
+      final last = _lastReply[id];
+      final now = DateTime.now();
+      if (last == null || now.difference(last) >= K.beaconInterval * 2) {
+        _lastReply[id] = now;
+        try {
+          final socket = _socket;
+          if (socket != null) {
+            final reply = utf8.encode(jsonEncode({
+              'app': 'hyperdrop',
+              'v': 1,
+              'id': hexEncode(identity.id),
+              'name': identity.name,
+              'port': dataPort,
+              'recv': receiveMode,
+            }));
+            socket.send(reply, InternetAddress(dg.address.address), K.discoveryPort);
+          }
+        } catch (_) {
+          // Reponse impossible (reseau changeant) : la periode suivante reessaiera.
+        }
       }
     } catch (_) {
       // Annonce corrompue / etrangere : ignoree.
