@@ -5,8 +5,10 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../../core/constants.dart';
 import '../../core/discovery/discovery_service.dart';
 import '../../state/engine.dart';
 import '../../state/providers.dart';
@@ -55,6 +57,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         jobs: state.jobs,
         autoAccept: state.autoAccept,
         storePath: state.storePath,
+        localIp: state.localIp,
+        dataPort: state.dataPort,
         onAutoAcceptChanged: (v) =>
             ref.read(transferEngineProvider).setAutoAccept(v),
         onStop: () =>
@@ -211,6 +215,39 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       'Recherche des appareils en mode "Recevoir"...\n'
                       'Sur l\'autre appareil : appuyez sur Recevoir.',
                       textAlign: TextAlign.center),
+                  // iOS : reseau local bloque silencieusement tant que la
+                  // permission n'est pas accordee (aucune erreur visible
+                  // du socket). Aide concrete, sans toucher au design.
+                  if (Platform.isIOS)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 12),
+                      child: Text(
+                          'Aucun appareil ? Autorisez le reseau local :\n'
+                          'Reglages > Confidentialite et securite > '
+                          'Reseau local > Hyperdrop.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontStyle: FontStyle.italic)),
+                    ),
+                  const SizedBox(height: 16),
+                  // Connexion directe sans decouverte : scan du QR affiche
+                  // par le recepteur, ou saisie manuelle ip:port + code.
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (Platform.isAndroid || Platform.isIOS)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.qr_code_scanner),
+                          label: const Text('Scanner le QR'),
+                          onPressed: _scanQrAndSend,
+                        ),
+                      const SizedBox(width: 12),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.lan_outlined),
+                        label: const Text('IP manuelle'),
+                        onPressed: _manualIpAndSend,
+                      ),
+                    ],
+                  ),
                 ],
               ),
             )
@@ -335,6 +372,107 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     setState(() => _pendingPaths = paths);
   }
 
+  /// Connexion directe par scan du QR affiche sur le recepteur :
+  /// le deep-link contient ip:port et le code — l'envoi part sans decouverte.
+  Future<void> _scanQrAndSend() async {
+    if (_pendingPaths.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Choisissez d\'abord des fichiers a envoyer.')));
+      return;
+    }
+    final Barcode? result = await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => const _QrScanPage(),
+    ));
+    if (result == null) return;
+    final peer = _peerFromQr(result.rawValue ?? '');
+    if (peer == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('QR non reconnu (attendu : hyperdrop://ip:port?pin=xxxx).')));
+      }
+      return;
+    }
+    await _sendTo(peer);
+  }
+
+  /// Connexion directe par saisie manuelle ip:port (plan C : reseau bloquant
+  /// la decouverte). Le code est saisi comme pour un pair du radar.
+  Future<void> _manualIpAndSend() async {
+    if (_pendingPaths.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Choisissez d\'abord des fichiers a envoyer.')));
+      return;
+    }
+    final form = await showDialog<(String, int)?>(
+      context: context,
+      builder: (ctx) {
+        final ipCtrl = TextEditingController();
+        final portCtrl = TextEditingController(text: '${K.dataPort}');
+        return AlertDialog(
+          title: const Text('Connexion manuelle'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Adresse affichee sur l\'ecran "Recevoir" de '
+                  'l\'autre appareil (ex. 192.168.1.42).'),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ipCtrl,
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                    border: OutlineInputBorder(), labelText: 'Adresse IP'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: portCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                    border: OutlineInputBorder(), labelText: 'Port'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Annuler')),
+            FilledButton(
+              onPressed: () {
+                final ip = ipCtrl.text.trim();
+                final port = int.tryParse(portCtrl.text.trim()) ?? 0;
+                if (ip.isEmpty || port <= 0 || port > 65535) return;
+                Navigator.pop(ctx, (ip, port));
+              },
+              child: const Text('Connecter'),
+            ),
+          ],
+        );
+      },
+    );
+    if (form == null) return;
+    final (ip, port) = form;
+    await _sendTo(Peer(
+      id: 'manual',
+      name: ip,
+      address: ip,
+      dataPort: port,
+      lastSeen: DateTime.now(),
+    ));
+  }
+
+  /// Analyse un deep-link QR hyperdrop://ip:port?pin=xxxx -> Peer fictif.
+  Peer? _peerFromQr(String raw) {
+    final m = RegExp(r'^hyperdrop://([\d.]+):(\d+)\?pin=(\d{4})$').firstMatch(raw);
+    if (m == null) return null;
+    return Peer(
+      id: 'qr',
+      name: m.group(1)!,
+      address: m.group(1)!,
+      dataPort: int.parse(m.group(2)!),
+      lastSeen: DateTime.now(),
+    );
+  }
+
   Future<void> _sendTo(Peer peer) async {
     final paths = _pendingPaths;
     if (paths.isEmpty) return;
@@ -415,6 +553,8 @@ class ReceiveWaitingScreen extends ConsumerWidget {
     required this.jobs,
     required this.autoAccept,
     required this.storePath,
+    required this.dataPort,
+    this.localIp,
     required this.onAutoAcceptChanged,
     required this.onStop,
   });
@@ -424,6 +564,8 @@ class ReceiveWaitingScreen extends ConsumerWidget {
   final List<TransferJob> jobs;
   final bool autoAccept;
   final String? storePath;
+  final String? localIp;
+  final int dataPort;
   final ValueChanged<bool> onAutoAcceptChanged;
   final VoidCallback onStop;
 
@@ -476,11 +618,20 @@ class ReceiveWaitingScreen extends ConsumerWidget {
                                 fontWeight: FontWeight.bold,
                                 color: theme.colorScheme.primary)),
                         const SizedBox(height: 16),
+                        // QR complet : deep-link ip:port + code. Un scan
+                        // cote emetteur connecte SANS decouverte reseau.
                         QrImageView(
-                          data: pin,
+                          data: 'hyperdrop://$localIp:$dataPort?pin=$pin',
                           size: 170,
                           backgroundColor: Colors.white,
                         ),
+                        const SizedBox(height: 16),
+                        // Adresse directe lisible : connexion manuelle
+                        // possible meme si le radar est bloque.
+                        Text('Adresse directe : $localIp:$dataPort',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                                fontWeight: FontWeight.bold)),
                         const SizedBox(height: 16),
                         if (storePath != null)
                           Text('Les fichiers recus sont enregistres dans :\n'
@@ -692,6 +843,24 @@ class _SourceSheet extends StatelessWidget {
               'Une video de la pellicule', _SendSource.videos),
           const SizedBox(height: 8),
         ],
+      ),
+    );
+  }
+}
+
+/// Page de scan du QR du recepteur (mobile) : retourne le [Barcode] lu.
+class _QrScanPage extends StatelessWidget {
+  const _QrScanPage();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Scanner le QR du recepteur')),
+      body: MobileScanner(
+        onDetect: (capture) {
+          if (capture.barcodes.isEmpty) return;
+          Navigator.of(context).pop(capture.barcodes.first);
+        },
       ),
     );
   }

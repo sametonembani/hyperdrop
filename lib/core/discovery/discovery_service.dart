@@ -5,6 +5,35 @@ import 'dart:io';
 import '../constants.dart';
 import '../crypto/key_store.dart' show DeviceIdentity, hexEncode;
 
+/// Adresse IPv4 LAN de cette machine (premiere interface physique non
+/// loopback). Sert au QR de reception (ip:port realistes).
+Future<String?> localLanIpv4() async {
+  try {
+    for (final iface in await _lanInterfaces()) {
+      for (final a in iface.addresses) {
+        if (a.type == InternetAddressType.IPv4 && !a.isLoopback) return a.address;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+/// Interfaces LAN physiques : IPv4, non loopback, hors interfaces
+/// virtuelles (VPN, VirtualBox, VMware, Hyper-V, WSL, TAP/TUN) dont les
+/// sous-reseaux ne joignent pas les vrais appareils.
+Future<List<NetworkInterface>> _lanInterfaces() async {
+  final all = await NetworkInterface.list();
+  final virtual = RegExp(
+      r'virtualbox|vmware|hyper-v|wsl|loopback|tap|tun|utun|vpn|zerotier|tailscale',
+      caseSensitive: false);
+  return all
+      .where((i) =>
+          !virtual.hasMatch(i.name) &&
+          i.addresses.any((a) =>
+              a.type == InternetAddressType.IPv4 && !a.isLoopback))
+      .toList();
+}
+
 /// Decouverte automatique des pairs sur le reseau local, 100% hors-ligne.
 ///
 /// Deux canaux en parallele pour maximiser la couverture :
@@ -37,6 +66,9 @@ class DiscoveryService {
   final Map<String, Peer> _peers = {};
   bool _started = false;
 
+  /// Interfaces LAN en cache (resolues au demarrage, hors virtuelles).
+  List<NetworkInterface>? _cachedIfaces;
+
   /// Derniere reponse unicast envoyee a chaque pair (anti-boucle : un beacon
   /// recu genere AU PLUS UNE reponse par [K.beaconInterval]).
   final Map<String, DateTime> _lastReply = {};
@@ -67,6 +99,9 @@ class DiscoveryService {
       // Sans multicast, le broadcast seul suffit dans la majorite des LAN.
     }
     _socket = socket;
+    // Cache des interfaces LAN (resolu une fois au demarrage : les
+    // changements de reseau sont rares en plein transfert).
+    _cachedIfaces = await _lanInterfaces();
     _subs.add(socket.listen((event) {
       if (event == RawSocketEvent.read) {
         final dg = socket.receive();
@@ -107,14 +142,20 @@ class DiscoveryService {
       'port': dataPort,
       'recv': receiveMode, // le pair en mode Envoi ne montre que les recepteurs
     }));
-    for (final target in [
+    // Double diffusion : multicast + broadcast global + broadcast dirige
+    // par sous-reseau (x.y.z.255) de CHAQUE interface LAN. Le multicast
+    // 239.x est frequently bloque par les routeurs/carte ; le broadcast
+    // dirige passe partout ou IGMP snooping ne filtre pas le subnet.
+    final targets = <InternetAddress>[
       InternetAddress('255.255.255.255'),
       InternetAddress(K.multicastGroup),
-    ]) {
+    ];
+    _lanBroadcast().forEach(targets.add);
+    for (final target in targets) {
       try {
         socket.send(payload, target, K.discoveryPort);
       } catch (_) {
-        // Certains reseaux interdisent le broadcast : le multicast prend le relai.
+        // Canal refuse : les autres canaux prennent le relai.
       }
     }
 
@@ -131,10 +172,26 @@ class DiscoveryService {
     }
   }
 
-  /// Balayage unicast du /24 de chaque interface reseau locale.
+  /// Adresses de broadcast dirige (x.y.z.255) de chaque interface LAN.
+  List<InternetAddress> _lanBroadcast() {
+    final out = <InternetAddress>[];
+    try {
+      for (final iface in _cachedIfaces ?? const <NetworkInterface>[]) {
+        for (final a in iface.addresses) {
+          if (a.type != InternetAddressType.IPv4 || a.isLoopback) continue;
+          final o = a.address.split('.');
+          if (o.length != 4) continue;
+          out.add(InternetAddress('${o[0]}.${o[1]}.${o[2]}.255'));
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  /// Balayage unicast du /24 de chaque interface LAN physique.
   Future<void> _sweepSubnet(RawDatagramSocket socket, List<int> payload) async {
     try {
-      for (final iface in await NetworkInterface.list()) {
+      for (final iface in _cachedIfaces ?? await _lanInterfaces()) {
         for (final addr in iface.addresses) {
           if (addr.type != InternetAddressType.IPv4 || addr.isLoopback) continue;
           final octets = addr.address.split('.');

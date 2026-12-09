@@ -79,6 +79,8 @@ class TransferManagerState {
     this.receivePin,
     this.autoAccept = true,
     this.storePath,
+    this.localIp,
+    this.dataPort = 0,
   });
 
   final List<Peer> peers;
@@ -101,6 +103,12 @@ class TransferManagerState {
   /// Dossier ou les fichiers recus sont enregistres (affiche a l'utilisateur).
   final String? storePath;
 
+  /// Adresse IPv4 LAN de cet appareil (QR de reception : ip:port).
+  final String? localIp;
+
+  /// Port TCP de reception annonce (QR de reception : ip:port).
+  final int dataPort;
+
   TransferManagerState copyWith({
     List<Peer>? peers,
     List<TransferJob>? jobs,
@@ -113,6 +121,8 @@ class TransferManagerState {
     bool clearReceivePin = false,
     bool? autoAccept,
     String? storePath,
+    String? localIp,
+    int? dataPort,
   }) =>
       TransferManagerState(
         peers: peers ?? this.peers,
@@ -124,6 +134,8 @@ class TransferManagerState {
         receivePin: clearReceivePin ? null : (receivePin ?? this.receivePin),
         autoAccept: autoAccept ?? this.autoAccept,
         storePath: storePath ?? this.storePath,
+        localIp: localIp ?? this.localIp,
+        dataPort: dataPort ?? this.dataPort,
       );
 }
 
@@ -194,6 +206,10 @@ class TransferEngine {
     );
     _dataPort = await _receiver!.start();
     _state = _state.copyWith(storePath: _storeRoot);
+
+    // Adresse LAN reelle pour le QR de reception (ip:port scannables).
+    final lanIp = await localLanIpv4();
+    _state = _state.copyWith(localIp: lanIp, dataPort: _dataPort);
 
     _discovery = DiscoveryService(
       identity: identity,
