@@ -31,6 +31,8 @@
 		<string>_hyperdrop._tcp</string>
 		<string>_http._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Hyperdrop utilise la camera pour scanner le QR code affiche sur l'autre appareil.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Hyperdrop accessible la phototheque pour envoyer vos photos et videos vers vos appareils.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
